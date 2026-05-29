@@ -1,0 +1,77 @@
+name: Preprocess India OSM (MLD)
+
+on:
+  workflow_dispatch:   # Run manually — click "Run workflow" in GitHub Actions tab
+
+jobs:
+  preprocess:
+    runs-on: ubuntu-latest   # 7GB RAM, Docker pre-installed, free
+
+    steps:
+      # ── Free up disk space (runner has ~14GB, India OSM needs ~6GB) ────────
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost \
+                      "$AGENT_TOOLSDIRECTORY" /usr/local/lib/android
+          df -h
+
+      # ── Download India OSM PBF (~680MB) ───────────────────────────────────
+      - name: Download India OSM
+        run: |
+          wget -q --show-progress -O india.osm.pbf \
+            https://download.geofabrik.de/asia/india-latest.osm.pbf
+          ls -lh india.osm.pbf
+
+      # ── Step 1: Extract ───────────────────────────────────────────────────
+      - name: osrm-extract
+        run: |
+          docker run -t \
+            -v "${PWD}:/data" \
+            osrm/osrm-backend:v5.25.0 \
+            osrm-extract -p /opt/car.lua /data/india.osm.pbf
+          rm -f india.osm.pbf   # free disk after extract
+          ls -lh
+
+      # ── Step 2: Partition (MLD) — limit threads to save RAM ───────────────
+      - name: osrm-partition
+        run: |
+          docker run -t \
+            -v "${PWD}:/data" \
+            osrm/osrm-backend:v5.25.0 \
+            osrm-partition --partition-threads 1 /data/india.osrm
+          ls -lh
+
+      # ── Step 3: Customize (MLD) ───────────────────────────────────────────
+      - name: osrm-customize
+        run: |
+          docker run -t \
+            -v "${PWD}:/data" \
+            osrm/osrm-backend:v5.25.0 \
+            osrm-customize /data/india.osrm
+          ls -lh
+
+      # ── Remove large intermediate files not needed at runtime ─────────────
+      - name: Clean intermediate files
+        run: |
+          rm -f india.osrm.edges india.osrm.geometry india.osrm.nodes \
+                india.osrm.ramIndex india.osrm.fileIndex india.osrm.timestamp \
+                india.osrm.cnbg india.osrm.cnbg_to_ebg india.osrm.ebg \
+                india.osrm.ebg_nodes india.osrm.icd india.osrm.mldgr
+          ls -lh
+
+      # ── Compress all remaining .osrm files into a single archive ──────────
+      - name: Compress
+        run: |
+          tar -czf india-osrm-mld.tar.gz india.osrm*
+          ls -lh india-osrm-mld.tar.gz
+
+      # ── Upload as a GitHub Release (tagged india-osrm-latest) ─────────────
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: india-osrm-latest
+          name: "India OSRM — MLD preprocessed"
+          body: "Pre-processed India OSM data (MLD algorithm) for osrm-routed. Generated automatically."
+          files: india-osrm-mld.tar.gz
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
